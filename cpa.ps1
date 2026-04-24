@@ -105,6 +105,10 @@ function Invoke-Web {
     try { Invoke-WebRequest @params } finally { $ProgressPreference = $prev }
 }
 
+# This script only handles the `windows_<arch>.zip` asset family
+# (CLIProxyAPI_<ver>_windows_{amd64,arm64}.zip).
+# macOS / Linux / FreeBSD users should run cpa.sh, which picks the
+# matching {darwin,linux,freebsd}_{amd64,arm64}.tar.gz.
 function Get-Arch {
     $a = $env:PROCESSOR_ARCHITECTURE
     if ($env:PROCESSOR_ARCHITEW6432) { $a = $env:PROCESSOR_ARCHITEW6432 }

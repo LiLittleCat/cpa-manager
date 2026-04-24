@@ -1,7 +1,10 @@
 # CLIProxyAPI release artifacts dropped here by `cpa install`
+cli-proxy-api
 cli-proxy-api.exe
+cli-proxy-api.bak
 cli-proxy-api.exe.bak
 cli-proxy-api.log*
+cli-proxy-api.pid
 config.yaml
 config.yaml.bak
 config.example.yaml
@@ -10,5 +13,5 @@ README_CN.md
 # keep cpa-manager's own README
 !README.md
 
-# cpa backup zips
+# cpa backup archives
 backups/

@@ -1,47 +1,90 @@
 # cpa-manager
 
-Windows 下管理 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
-的单脚本控制器：`install` / `update` / `uninstall` / `start` / `stop` /
+跨平台（**Windows / macOS / Linux**）的 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
+单脚本控制器：`install` / `update` / `uninstall` / `start` / `stop` /
 `restart` / `status` / `version` / `backup`。
 
-核心就两个文件：
+仓库里每个操作系统各一个脚本，**API 等价**，参数风格贴合各自平台习惯：
 
-- `cpa.ps1` — 全部逻辑
-- `cpa.cmd` — 薄包装，自动带 `-ExecutionPolicy Bypass` 调 PowerShell
+| 平台 | 入口 | 备注 |
+|---|---|---|
+| Windows | `cpa.ps1` + `cpa.cmd`         | PowerShell 5+；`cpa.cmd` 自动带 `-ExecutionPolicy Bypass` |
+| macOS   | `cpa.sh`                      | 依赖 `bash` (系统自带 3.2 够用) + `curl` + `tar` + `shasum` |
+| Linux   | `cpa.sh`                      | 依赖 `bash` + `curl` + `tar` + `sha256sum` |
+| FreeBSD | `cpa.sh`                      | 同上，`sha256` 或 `shasum` 均可 |
+
+> Windows 用 `-Background`、`-Force` 这种 PowerShell 原生的驼峰开关；
+> 其它系统用 `--background`、`--force` 或短形式 `-b`、`-f`。
+> 子命令本身（`install` / `update` / …）所有平台一致。
+
+### Release 资源对应表
+
+CLIProxyAPI 的 Release 页面每次会发布 8 个二进制包 + `checksums.txt`。
+脚本按当前 OS / 架构自动挑对的那一个，不用手动选：
+
+| 当前系统                            | `uname -s` / PS 探测 | `uname -m` / PS 探测 | 用哪个脚本  | 拉下来的资源                                  | 解包方式 |
+|---|---|---|---|---|---|
+| Windows (x64, 绝大多数 PC)          | —                    | `AMD64`              | `cpa.ps1` | `CLIProxyAPI_<ver>_windows_amd64.zip`    | `Expand-Archive` |
+| Windows on ARM (Surface Pro X 等)   | —                    | `ARM64`              | `cpa.ps1` | `CLIProxyAPI_<ver>_windows_arm64.zip`    | `Expand-Archive` |
+| macOS Intel                         | `Darwin`             | `x86_64`             | `cpa.sh`  | `CLIProxyAPI_<ver>_darwin_amd64.tar.gz`  | `tar -xzf` |
+| macOS Apple Silicon (M1/M2/M3/M4)   | `Darwin`             | `arm64`              | `cpa.sh`  | `CLIProxyAPI_<ver>_darwin_arm64.tar.gz`  | `tar -xzf` |
+| Linux x86-64                        | `Linux`              | `x86_64`             | `cpa.sh`  | `CLIProxyAPI_<ver>_linux_amd64.tar.gz`   | `tar -xzf` |
+| Linux ARM64（树莓派 4/5、ARM 云机） | `Linux`              | `aarch64`            | `cpa.sh`  | `CLIProxyAPI_<ver>_linux_arm64.tar.gz`   | `tar -xzf` |
+| FreeBSD amd64                       | `FreeBSD`            | `amd64`              | `cpa.sh`  | `CLIProxyAPI_<ver>_freebsd_amd64.tar.gz` | `tar -xzf` |
+| FreeBSD arm64                       | `FreeBSD`            | `aarch64`            | `cpa.sh`  | `CLIProxyAPI_<ver>_freebsd_arm64.tar.gz` | `tar -xzf` |
+
+**不要下 Linux 32 位（`i386` / `armv7`）、Intel macOS 下载 `darwin_arm64`
+这种交叉情况**——Release 页面没有 32 位包，脚本的 `detect_arch`
+在不认识的架构上会直接报错退出，避免误装。
+
+所有下载都会对照 `checksums.txt` 做 **SHA-256 校验**，校验失败立即终止。
 
 ---
 
 ## 场景 A：从零开始（推荐）
 
-clone 或复制本仓库到任意位置，然后直接 `cpa install`，会把 `cli-proxy-api.exe`
-等文件下载到 **cpa-manager 目录自身**：
+clone 或复制本仓库到任意位置，然后直接 `cpa install`，把 `cli-proxy-api`
+（Windows 是 `cli-proxy-api.exe`）等文件下载到 **cpa-manager 目录自身**。
+
+### Windows
 
 ```powershell
 git clone https://github.com/<you>/cpa-manager.git
 cd cpa-manager
 .\cpa.cmd install -AddToPath
-# 下载 Release -> 校验 SHA-256 -> 解压到当前目录 -> 从 config.example.yaml 生成 config.yaml
-# 并把 cpa-manager 目录写进用户 PATH
+# 下载 Release -> 校验 SHA-256 -> 解压到当前目录 ->
+# 从 config.example.yaml 生成 config.yaml，把 cpa-manager 写进用户 PATH
 ```
 
-之后典型流程：
+### macOS / Linux
+
+```bash
+git clone https://github.com/<you>/cpa-manager.git
+cd cpa-manager
+chmod +x cpa.sh
+./cpa.sh install --add-to-path
+# 等价动作：下载 -> 校验 -> 解压 -> 生成 config.yaml ->
+# 在 ~/.local/bin/cpa (或 /usr/local/bin/cpa) 建一条软链
+```
+
+之后典型流程（Windows 示例，`*nix` 把 `-Background` 换成 `--background`）：
 
 ```powershell
-cpa status                 # 看版本 / 安装路径 / 运行状态
-notepad .\config.yaml      # 编辑端口、API key 等
-.\cli-proxy-api.exe -login  # 做 OAuth 登录（可选）
+cpa status                      # 看版本 / 安装路径 / 运行状态
+$EDITOR .\config.yaml           # 编辑端口、API key 等
+.\cli-proxy-api.exe -login      # OAuth 登录（可选）
 cpa start -Background
 ```
 
 此时目录结构：
 
 ```
-cpa-manager\
-├── cpa.ps1, cpa.cmd, README.md, .gitignore   # 管理脚本（git 追踪）
-├── cli-proxy-api.exe                          # .gitignore 过滤
-├── config.yaml, config.example.yaml           # .gitignore 过滤
-├── LICENSE, README_CN.md                      # 来自 Release
-└── backups\                                   # cpa backup 写这里
+cpa-manager/
+├── cpa.ps1, cpa.cmd, cpa.sh, README.md, .gitignore   # 管理脚本（git 追踪）
+├── cli-proxy-api(.exe)                                # .gitignore 过滤
+├── config.yaml, config.example.yaml                   # .gitignore 过滤
+├── LICENSE, README_CN.md                              # 来自 Release
+└── backups/                                           # cpa backup 写这里
 ```
 
 `.gitignore` 已把 Release 产物全部排除，不会污染 git 历史。
@@ -66,6 +109,8 @@ D:\apps\cliproxy\
 
 ### 方式 2：环境变量指向现有安装
 
+Windows（PowerShell）：
+
 ```powershell
 # 当前会话
 $env:CPA_INSTALL_DIR = 'D:\apps\cliproxy'
@@ -75,18 +120,29 @@ cpa status
 [Environment]::SetEnvironmentVariable('CPA_INSTALL_DIR', 'D:\apps\cliproxy', 'User')
 ```
 
-`$env:CPA_INSTALL_DIR` 优先级最高，覆盖任何自动探测。
+macOS / Linux（bash / zsh）：
+
+```bash
+# 当前会话
+export CPA_INSTALL_DIR=/opt/cliproxy
+cpa status
+
+# 永久：写进 ~/.bashrc / ~/.zshrc
+echo 'export CPA_INSTALL_DIR=/opt/cliproxy' >> ~/.zshrc
+```
+
+`CPA_INSTALL_DIR` 优先级最高，覆盖任何自动探测。
 
 ---
 
 ## `InstallDir` 解析规则
 
-`cpa.ps1` 按以下顺序决定 `cli-proxy-api.exe` 的所在目录：
+`cpa.ps1` / `cpa.sh` 按以下顺序决定 `cli-proxy-api[.exe]` 的所在目录：
 
-1. `$env:CPA_INSTALL_DIR`（存在且路径有效时）
-2. `cpa.ps1` 所在目录（若里面已有 `cli-proxy-api.exe` / `config.yaml` / `config.example.yaml`）
-3. `cpa.ps1` 所在目录的**父目录**（同样的 marker 判断）
-4. 兜底：`cpa.ps1` 所在目录
+1. `$CPA_INSTALL_DIR`（存在且路径有效时）
+2. 脚本自身所在目录（若里面已有 `cli-proxy-api[.exe]` / `config.yaml` / `config.example.yaml`）
+3. 脚本所在目录的**父目录**（同样的 marker 判断）
+4. 兜底：脚本自身所在目录
 
 所以：
 
@@ -95,6 +151,26 @@ cpa status
 - 任意位置 + 指定 `CPA_INSTALL_DIR` → 规则 1 命中
 
 任何时候都可以 `cpa status` 看当前 `cpa` 在管哪个目录。
+
+---
+
+## 跨平台差异速查
+
+绝大多数语义一致，下面几处按平台略有差别：
+
+| 方面 | Windows (`cpa.ps1`) | macOS / Linux (`cpa.sh`) |
+|---|---|---|
+| 参数前缀 | `-Foo` / 短前缀 `-F` | `--foo` / 短形式 `-f` |
+| 二进制 | `cli-proxy-api.exe` | `cli-proxy-api` |
+| Release 包 | `…_windows_<arch>.zip`（`Expand-Archive`） | `…_{linux,darwin}_<arch>.tar.gz`（`tar -xzf`） |
+| 备份格式 | `cpa-*.zip`（`Compress-Archive`） | `cpa-*.tar.gz`（`tar -czf`） |
+| 后台进程 | `Start-Process -WindowStyle Hidden` + `Get-Process` | `nohup … &` + `cli-proxy-api.pid` |
+| 配置 diff | 自动解析 `config.example.yaml` 增量并合并进 `config.yaml` | 仅打印 `diff -u` 供人工合并（shell 下不做 YAML 解析） |
+| PATH 集成 | 写**用户级** `PATH` | 在 `~/.local/bin/cpa` 或 `/usr/local/bin/cpa` 放一个指向 `cpa.sh` 的软链 |
+| OAuth 登录 | `.\cli-proxy-api.exe -login` | `./cli-proxy-api -login` |
+
+其他（端口解析、auth-dir 定位、`~/.cli-proxy-api` + `~/cliproxyapi`
+双清理、`CPA_INSTALL_DIR` 覆盖）完全一致。
 
 ---
 
@@ -415,23 +491,41 @@ cpa status
 
 ## 加入 PATH
 
-最省事的办法是直接让 `cpa` 帮你做：
+最省事的办法是安装时直接让 `cpa` 帮你做：
+
+**Windows**：
 
 ```powershell
 .\cpa.cmd install -AddToPath
 ```
 
-它会把 `cpa-manager` 所在目录写进**用户级** `PATH`，新开的终端里任何位置
-都能直接敲 `cpa`。
+把 `cpa-manager` 所在目录写进**用户级** `PATH`（新开的终端生效）。手动做法：
+在系统 → 环境变量里，把目录加到 `Path`。
 
-手动做法：把 `D:\software\CLIProxyAPI\cpa-manager` 加到环境变量 `PATH`。
-（无需加 CLIProxyAPI 根目录——`cli-proxy-api.exe` 始终通过 `cpa` 管理。）
+**macOS / Linux**：
+
+```bash
+./cpa.sh install --add-to-path
+```
+
+在 `~/.local/bin/cpa` 或 `/usr/local/bin/cpa` 创建一个指向 `cpa.sh` 的软链。
+如果 `~/.local/bin` 不在 `$PATH`，脚本会提示你加一行：
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"   # ~/.bashrc 或 ~/.zshrc
+```
 
 要移除：
 
 ```powershell
+# Windows
 cpa uninstall -RemoveFromPath
-# 或仅移除路径，不卸载：手动在 Windows 系统设置里删即可
+```
+
+```bash
+# macOS / Linux
+cpa uninstall --remove-from-path
+# 或直接 rm ~/.local/bin/cpa
 ```
 
 ---
