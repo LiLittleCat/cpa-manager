@@ -13,31 +13,9 @@
 | Linux   | `cpa.sh`                      | 依赖 `bash` + `curl` + `tar` + `sha256sum` |
 | FreeBSD | `cpa.sh`                      | 同上，`sha256` 或 `shasum` 均可 |
 
-> Windows 用 `-Background`、`-Force` 这种 PowerShell 原生的驼峰开关；
-> 其它系统用 `--background`、`--force` 或短形式 `-b`、`-f`。
-> 子命令本身（`install` / `update` / …）所有平台一致。
-
-### Release 资源对应表
-
-CLIProxyAPI 的 Release 页面每次会发布 8 个二进制包 + `checksums.txt`。
-脚本按当前 OS / 架构自动挑对的那一个，不用手动选：
-
-| 当前系统                            | `uname -s` / PS 探测 | `uname -m` / PS 探测 | 用哪个脚本  | 拉下来的资源                                  | 解包方式 |
-|---|---|---|---|---|---|
-| Windows (x64, 绝大多数 PC)          | —                    | `AMD64`              | `cpa.ps1` | `CLIProxyAPI_<ver>_windows_amd64.zip`    | `Expand-Archive` |
-| Windows on ARM (Surface Pro X 等)   | —                    | `ARM64`              | `cpa.ps1` | `CLIProxyAPI_<ver>_windows_arm64.zip`    | `Expand-Archive` |
-| macOS Intel                         | `Darwin`             | `x86_64`             | `cpa.sh`  | `CLIProxyAPI_<ver>_darwin_amd64.tar.gz`  | `tar -xzf` |
-| macOS Apple Silicon (M1/M2/M3/M4)   | `Darwin`             | `arm64`              | `cpa.sh`  | `CLIProxyAPI_<ver>_darwin_arm64.tar.gz`  | `tar -xzf` |
-| Linux x86-64                        | `Linux`              | `x86_64`             | `cpa.sh`  | `CLIProxyAPI_<ver>_linux_amd64.tar.gz`   | `tar -xzf` |
-| Linux ARM64（树莓派 4/5、ARM 云机） | `Linux`              | `aarch64`            | `cpa.sh`  | `CLIProxyAPI_<ver>_linux_arm64.tar.gz`   | `tar -xzf` |
-| FreeBSD amd64                       | `FreeBSD`            | `amd64`              | `cpa.sh`  | `CLIProxyAPI_<ver>_freebsd_amd64.tar.gz` | `tar -xzf` |
-| FreeBSD arm64                       | `FreeBSD`            | `aarch64`            | `cpa.sh`  | `CLIProxyAPI_<ver>_freebsd_arm64.tar.gz` | `tar -xzf` |
-
-**不要下 Linux 32 位（`i386` / `armv7`）、Intel macOS 下载 `darwin_arm64`
-这种交叉情况**——Release 页面没有 32 位包，脚本的 `detect_arch`
-在不认识的架构上会直接报错退出，避免误装。
-
-所有下载都会对照 `checksums.txt` 做 **SHA-256 校验**，校验失败立即终止。
+> 子命令（`install` / `update` / …）和参数名三平台一致。参数前缀略有差别：
+> Windows 是 `-Background` / `-Force`，*nix 是 `--background` / `--force`；
+> **两边都支持短写**：`-b`、`-f`、`-v`…（详见文末「短参数」表）。
 
 ---
 
@@ -49,7 +27,7 @@ clone 或复制本仓库到任意位置，然后直接 `cpa install`，把 `cli-
 ### Windows
 
 ```powershell
-git clone https://github.com/<you>/cpa-manager.git
+git clone https://github.com/LiLittleCat/cpa-manager.git
 cd cpa-manager
 .\cpa.cmd install -AddToPath
 # 下载 Release -> 校验 SHA-256 -> 解压到当前目录 ->
@@ -59,7 +37,7 @@ cd cpa-manager
 ### macOS / Linux
 
 ```bash
-git clone https://github.com/<you>/cpa-manager.git
+git clone https://github.com/LiLittleCat/cpa-manager.git
 cd cpa-manager
 chmod +x cpa.sh
 ./cpa.sh install --add-to-path
