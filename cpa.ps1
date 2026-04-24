@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  cpa - CLIProxyAPI controller for Windows (update + start + stop + status + login).
+  cpa - CLIProxyAPI controller for Windows
+        (install / update / uninstall / start / stop / status / backup / version).
 
 .DESCRIPTION
   Single-script replacement for update.ps1 / start.ps1. Can be invoked with
@@ -8,15 +9,18 @@
   interactive menu.
 
   Subcommands:
-    update   [-Version <tag>] [-Force] [-Restart] [-NoStop] [-Proxy <url>]
-             [-KeepArchive] [-SkipConfigSync]
-    start    [-Background] [-Tui] [-Standalone] [-Config <path>]
-             [-LogFile <path>] [-ExtraArgs <args...>] [-Force]
+    install   [-Version <tag>] [-Proxy <url>] [-Force] [-AddToPath]
+    update    [-Version <tag>] [-Force] [-Restart] [-NoStop] [-Proxy <url>]
+              [-KeepArchive] [-SkipConfigSync]
+    uninstall [-Purge] [-KeepConfig] [-KeepAuth] [-KeepBackups]
+              [-RemoveFromPath] [-Yes]
+    start     [-Background] [-Tui] [-Standalone] [-Config <path>]
+              [-LogFile <path>] [-ExtraArgs <args...>] [-Force]
     stop
-    restart  [-Background]
+    restart   [-Background]
     status
-    version  [-Tag <release>] [-Proxy <url>]
-    backup   [-Name <tag>] [-Dir <path>] [-List] [-Restore <file>]
+    version   [-Tag <release>] [-Proxy <url>]
+    backup    [-Name <tag>] [-Dir <path>] [-List] [-Restore <file>]
     help
 
 .EXAMPLE
@@ -49,10 +53,35 @@ if (-not $Rest) { $Rest = @() }
 #  Constants
 # =========================================================================
 $Repo        = 'router-for-me/CLIProxyAPI'
-$InstallDir  = $PSScriptRoot
 $ExeName     = 'cli-proxy-api.exe'
-$ExePath     = Join-Path $InstallDir $ExeName
 $ConfigName  = 'config.yaml'
+
+# Resolve $InstallDir: where cli-proxy-api.exe lives (or should live).
+# Order:
+#   1. $env:CPA_INSTALL_DIR (explicit override)
+#   2. $PSScriptRoot if it already contains cli-proxy-api.exe or config*.yaml
+#   3. Parent of $PSScriptRoot (common layout: <install>/cpa-manager/cpa.ps1)
+#   4. Fallback: $PSScriptRoot
+function Resolve-InstallDir {
+    if ($env:CPA_INSTALL_DIR -and (Test-Path $env:CPA_INSTALL_DIR)) {
+        return (Resolve-Path $env:CPA_INSTALL_DIR).Path
+    }
+    $here = $PSScriptRoot
+    $markers = @($ExeName, 'config.yaml', 'config.example.yaml')
+    foreach ($m in $markers) {
+        if (Test-Path (Join-Path $here $m)) { return $here }
+    }
+    $parent = Split-Path $here -Parent
+    if ($parent) {
+        foreach ($m in $markers) {
+            if (Test-Path (Join-Path $parent $m)) { return $parent }
+        }
+    }
+    return $here
+}
+
+$InstallDir  = Resolve-InstallDir
+$ExePath     = Join-Path $InstallDir $ExeName
 $ConfigPath  = Join-Path $InstallDir $ConfigName
 $DefaultLog  = Join-Path $InstallDir 'cli-proxy-api.log'
 
@@ -504,6 +533,174 @@ function Invoke-Update {
 }
 
 # =========================================================================
+#  Subcommand: install / uninstall
+# =========================================================================
+# install -> fresh install: refuses if cli-proxy-api.exe already exists
+#            (unless -Force), downloads the release via Invoke-Update,
+#            bootstraps config.yaml from config.example.yaml, optionally
+#            adds $InstallDir to the user PATH.
+function Invoke-Install {
+    [CmdletBinding()]
+    param(
+        [string]$Version,
+        [string]$Proxy,
+        [switch]$Force,
+        [switch]$AddToPath
+    )
+    if ((Test-Path $ExePath) -and -not $Force) {
+        $v = Get-InstalledVersion
+        throw "cli-proxy-api.exe already exists (v$v). Use 'cpa update' to upgrade, or 'cpa install -Force' to reinstall."
+    }
+
+    # Run the update flow (works for fresh installs too).
+    $updArgs = @{}
+    if ($Version) { $updArgs.Version = $Version }
+    if ($Proxy)   { $updArgs.Proxy   = $Proxy }
+    $updArgs.Force          = $true
+    $updArgs.SkipConfigSync = $true   # no prior config.example.yaml to diff
+    Invoke-Update @updArgs
+
+    # Bootstrap config.yaml if the user doesn't have one yet.
+    $examplePath = Join-Path $InstallDir 'config.example.yaml'
+    if (-not (Test-Path $ConfigPath) -and (Test-Path $examplePath)) {
+        Copy-Item -Path $examplePath -Destination $ConfigPath -Force
+        Write-Ok "Created $ConfigName from config.example.yaml"
+        Write-Warn "Review $ConfigPath (port, auth-dir, API keys) before starting."
+    } elseif (Test-Path $ConfigPath) {
+        Write-Info "Existing $ConfigName preserved."
+    }
+
+    if ($AddToPath) {
+        # Add the directory that actually contains cpa.cmd (i.e. $PSScriptRoot),
+        # not the install dir. That way `cpa` resolves from any shell.
+        $pathTarget = $PSScriptRoot
+        $current = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $parts   = @()
+        if ($current) { $parts = $current.Split(';') | Where-Object { $_ } }
+        if ($parts -notcontains $pathTarget) {
+            $parts += $pathTarget
+            [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
+            Write-Ok "Added $pathTarget to your user PATH (open a new shell to pick it up)."
+        } else {
+            Write-Info "$pathTarget already in your user PATH."
+        }
+    }
+
+    Write-Ok "Install complete. Next steps:"
+    Write-Host "    1. Edit $ConfigPath"
+    Write-Host "    2. (Optional) Authenticate: .\cli-proxy-api.exe -login  (or -claude-login / -codex-login ...)"
+    Write-Host "    3. cpa start -Background"
+}
+
+# uninstall -> stop running instance, remove release artifacts. User data
+#              (config.yaml, auth-dir, backups/) is kept unless -Purge.
+function Invoke-Uninstall {
+    [CmdletBinding()]
+    param(
+        [switch]$Purge,
+        [switch]$KeepConfig,
+        [switch]$KeepAuth,
+        [switch]$KeepBackups,
+        [switch]$RemoveFromPath,
+        [switch]$Yes
+    )
+    $removeConfig  = $Purge -and -not $KeepConfig
+    $removeAuth    = $Purge -and -not $KeepAuth
+    $removeBackups = $Purge -and -not $KeepBackups
+
+    # Files that came from the release zip or were produced by cpa itself.
+    # Notably NOT touched: cpa.ps1, cpa.cmd, SCRIPTS.md.
+    $releaseFiles = @(
+        'cli-proxy-api.exe',
+        'cli-proxy-api.exe.bak',
+        'config.example.yaml',
+        'LICENSE',
+        'README.md',
+        'README_CN.md',
+        'config.yaml.bak',
+        'cli-proxy-api.log',
+        'cli-proxy-api.log.1',
+        'cli-proxy-api.log.err'
+    )
+
+    $userDataDirs = Get-UserDataDirs
+    $backupsDir   = Join-Path $InstallDir 'backups'
+
+    Write-Warn "cpa uninstall - about to remove:"
+    foreach ($f in $releaseFiles) {
+        $p = Join-Path $InstallDir $f
+        if (Test-Path $p) { Write-Host "    - $p" }
+    }
+    if ($removeConfig  -and (Test-Path $ConfigPath)) { Write-Host "    - $ConfigPath (user config)" -ForegroundColor Yellow }
+    if ($removeAuth) {
+        foreach ($d in $userDataDirs) { Write-Host "    - $d (OAuth tokens / logs)" -ForegroundColor Yellow }
+    }
+    if ($removeBackups -and (Test-Path $backupsDir)) { Write-Host "    - $backupsDir (all backups)" -ForegroundColor Yellow }
+    Write-Info "Kept:"
+    if (-not $removeConfig)  { Write-Host "    + $ConfigPath" }
+    if (-not $removeAuth) {
+        foreach ($d in $userDataDirs) { Write-Host "    + $d" }
+    }
+    if (-not $removeBackups) { Write-Host "    + $backupsDir" }
+    Write-Host "    + $PSScriptRoot  (management scripts: cpa.ps1 / cpa.cmd / SCRIPTS.md)"
+
+    if (-not $Yes) {
+        $ans = Read-Host 'Type YES to proceed'
+        if ($ans -ne 'YES') { Write-Info 'Aborted.'; return }
+    }
+
+    # Stop any running instance first (so we can delete the exe).
+    $procs = Get-CpaRunning
+    if ($procs) {
+        Write-Info "Stopping cli-proxy-api.exe (PID $($procs.Id -join ','))"
+        $procs | Stop-Process -Force
+        Start-Sleep -Milliseconds 400
+    }
+
+    $errors = @()
+    foreach ($f in $releaseFiles) {
+        $p = Join-Path $InstallDir $f
+        if (Test-Path $p) {
+            try { Remove-Item -Force $p -ErrorAction Stop; Write-Ok "removed $f" }
+            catch { $errors += "$f : $($_.Exception.Message)" }
+        }
+    }
+    if ($removeConfig -and (Test-Path $ConfigPath)) {
+        try { Remove-Item -Force $ConfigPath; Write-Ok "removed $ConfigName" }
+        catch { $errors += "config.yaml : $($_.Exception.Message)" }
+    }
+    if ($removeAuth) {
+        foreach ($d in $userDataDirs) {
+            if (-not (Test-Path $d)) { continue }
+            try { Remove-Item -Recurse -Force $d; Write-Ok "removed $d" }
+            catch { $errors += "$d : $($_.Exception.Message)" }
+        }
+    }
+    if ($removeBackups -and (Test-Path $backupsDir)) {
+        try { Remove-Item -Recurse -Force $backupsDir; Write-Ok "removed backups/" }
+        catch { $errors += "backups/ : $($_.Exception.Message)" }
+    }
+
+    if ($RemoveFromPath) {
+        $pathTarget = $PSScriptRoot
+        $current = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if ($current) {
+            $parts = $current.Split(';') | Where-Object { $_ -and ($_ -ne $pathTarget) -and ($_ -ne $InstallDir) }
+            [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
+            Write-Ok "Removed $pathTarget from user PATH."
+        }
+    }
+
+    if ($errors.Count) {
+        Write-Warn "Completed with errors:"
+        foreach ($e in $errors) { Write-Host "    ! $e" -ForegroundColor Yellow }
+    } else {
+        Write-Ok "Uninstall complete."
+    }
+    Write-Info "To remove this folder entirely, close any shell here and delete: $InstallDir"
+}
+
+# =========================================================================
 #  Subcommand: start
 # =========================================================================
 function Invoke-Start {
@@ -614,8 +811,12 @@ function Invoke-Restart {
 
 function Invoke-Status {
     [CmdletBinding()] param()
+    Write-Info "InstallDir : $InstallDir"
+    if ($env:CPA_INSTALL_DIR) { Write-Info '  (from $env:CPA_INSTALL_DIR)' }
+    elseif ($InstallDir -eq $PSScriptRoot) { Write-Info "  (cpa-manager folder itself)" }
+    else { Write-Info "  (auto-detected parent of cpa-manager)" }
     $v = Get-InstalledVersion
-    if ($v) { Write-Info "Version : v$v" } else { Write-Warn "Version : (not detected)" }
+    if ($v) { Write-Info "Version    : v$v" } else { Write-Warn "Version    : (not installed, run: cpa install)" }
     $info = Get-ConfigPortInfo
     $running = Get-CpaRunning
     if ($running) {
@@ -700,6 +901,28 @@ function Resolve-AuthDir {
         $raw = Join-Path $HOME $raw.TrimStart('~','/','\')
     }
     return [IO.Path]::GetFullPath($raw)
+}
+
+# Return every user-home data directory that might belong to cli-proxy-api.
+# Primary: whatever auth-dir resolves to (may be overridden in config.yaml).
+# Legacy:  ~/.cli-proxy-api and ~/cliproxyapi (older default locations).
+# Result is de-duplicated and filtered to only existing directories.
+function Get-UserDataDirs {
+    $candidates = @(
+        (Resolve-AuthDir),
+        (Join-Path $HOME '.cli-proxy-api'),
+        (Join-Path $HOME 'cliproxyapi')
+    )
+    $seen = @{}
+    $out = @()
+    foreach ($c in $candidates) {
+        try { $full = [IO.Path]::GetFullPath($c) } catch { continue }
+        $key = $full.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        if (Test-Path $full) { $out += $full }
+    }
+    return ,$out
 }
 
 function Invoke-Backup {
@@ -822,29 +1045,39 @@ Usage:
   cpa <command> [options...]
 
 Commands:
-  update   Pull latest release, verify SHA-256, merge config diffs.
-           Options: -Version <tag> -Force -Restart -NoStop -Proxy <url>
-                    -KeepArchive -SkipConfigSync
+  install    Fresh install: download release, create config.yaml from
+             config.example.yaml, optionally add to PATH.
+             Options: -Version <tag> -Proxy <url> -Force -AddToPath
 
-  start    Launch cli-proxy-api.exe.
-           Options: -Background -Tui -Standalone -Config <path>
-                    -LogFile <path> -ExtraArgs <args...> -Force
+  update     Pull latest release, verify SHA-256, merge config diffs.
+             Options: -Version <tag> -Force -Restart -NoStop -Proxy <url>
+                      -KeepArchive -SkipConfigSync
 
-  stop     Kill the running cli-proxy-api.exe (if any).
+  uninstall  Stop instance, remove release artifacts. User data preserved
+             by default (config.yaml, auth-dir, backups/).
+             Options: -Purge -KeepConfig -KeepAuth -KeepBackups
+                      -RemoveFromPath -Yes
 
-  restart  Stop then start. Options: -Background
+  start      Launch cli-proxy-api.exe.
+             Options: -Background -Tui -Standalone -Config <path>
+                      -LogFile <path> -ExtraArgs <args...> -Force
 
-  status   Show installed version, running PID, listening ports.
+  stop       Kill the running cli-proxy-api.exe (if any).
 
-  version  Compare installed vs latest GitHub release.
-           Options: -Tag <release> -Proxy <url>
+  restart    Stop then start. Options: -Background
 
-  backup   Snapshot config.yaml + auth-dir into ./backups/cpa-*.zip.
-           Options: -Name <tag> -Dir <path> -List -Restore <file>
+  status     Show installed version, running PID, listening ports.
+
+  version    Compare installed vs latest GitHub release.
+             Options: -Tag <release> -Proxy <url>
+
+  backup     Snapshot config.yaml + auth-dir into ./backups/cpa-*.zip.
+             Options: -Name <tag> -Dir <path> -List -Restore <file>
 
   help     Show this message.
 
 Examples:
+  cpa install -AddToPath
   cpa update -Force
   cpa update -Version v6.9.30 -Restart
   cpa start -Background
@@ -854,6 +1087,8 @@ Examples:
   cpa backup -Name pre-v7
   cpa backup -List
   cpa backup -Restore cpa-20260424-120000.zip
+  cpa uninstall
+  cpa uninstall -Purge -RemoveFromPath -Yes
 "@ | Write-Host
 }
 
@@ -953,9 +1188,11 @@ switch ($Command.ToLower()) {
     'start'   { Invoke-Subcommand 'Invoke-Start'   $Rest }
     'stop'    { Invoke-Subcommand 'Invoke-Stop'    $Rest }
     'restart' { Invoke-Subcommand 'Invoke-Restart' $Rest }
-    'status'  { Invoke-Subcommand 'Invoke-Status'  $Rest }
-    'version' { Invoke-Subcommand 'Invoke-Version' $Rest }
-    'backup'  { Invoke-Subcommand 'Invoke-Backup'  $Rest }
+    'status'    { Invoke-Subcommand 'Invoke-Status'    $Rest }
+    'version'   { Invoke-Subcommand 'Invoke-Version'   $Rest }
+    'backup'    { Invoke-Subcommand 'Invoke-Backup'    $Rest }
+    'install'   { Invoke-Subcommand 'Invoke-Install'   $Rest }
+    'uninstall' { Invoke-Subcommand 'Invoke-Uninstall' $Rest }
     'help'    { Show-Help }
     '-h'      { Show-Help }
     '--help'  { Show-Help }
