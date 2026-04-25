@@ -1111,36 +1111,38 @@ function Invoke-InteractiveMenu {
         } else { 'stopped' }
         Write-Host ("Version: {0}   Status: {1}" -f $verStr, $runStr)
         Write-Host ''
-        Write-Host '  [1] update           - pull latest release'
-        Write-Host '  [2] update --force   - reinstall current release'
-        Write-Host '  [3] start (bg)       - launch in background'
-        Write-Host '  [4] start (fg)       - launch in foreground'
-        Write-Host '  [5] start --tui      - terminal UI'
-        Write-Host '  [6] stop'
-        Write-Host '  [7] restart (bg)'
-        Write-Host '  [8] status'
-        Write-Host '  [9] backup           - snapshot config + auth-dir'
-        Write-Host '  [l] list backups'
-        Write-Host '  [v] version          - local vs latest remote'
-        Write-Host '  [0] exit'
+        Write-Host '   [1] install          - first-time install (generates config.yaml)'
+        Write-Host '   [2] update           - pull latest release'
+        Write-Host '   [3] update --force   - reinstall current release'
+        Write-Host '   [4] start (bg)       - launch in background'
+        Write-Host '   [5] start (fg)       - launch in foreground'
+        Write-Host '   [6] start --tui      - terminal UI'
+        Write-Host '   [7] stop'
+        Write-Host '   [8] restart (bg)'
+        Write-Host '   [9] status'
+        Write-Host '  [10] version          - local vs latest remote'
+        Write-Host '  [11] backup           - snapshot config + auth-dir'
+        Write-Host '  [12] list backups'
+        Write-Host '  [13] uninstall        - remove release artifacts (keeps user data)'
+        Write-Host '   [0] exit'
         $choice = Read-Host 'Select'
 
         switch ($choice) {
-            '1' { Invoke-Update }
-            '2' { Invoke-Update -Force }
-            '3' { Invoke-Start  -Background -Force }
-            '4' { Invoke-Start  -Force; return }
-            '5' { Invoke-Start  -Tui -Force; return }
-            '6' { Invoke-Stop }
-            '7' { Invoke-Stop; Invoke-Start -Background }
-            '8' { Invoke-Status }
-            '9' { Invoke-Backup }
-            'l' { Invoke-Backup -List }
-            'L' { Invoke-Backup -List }
-            'v' { Invoke-Version }
-            'V' { Invoke-Version }
-            '0' { return }
-            ''  { continue }
+            '1'  { Invoke-Install }
+            '2'  { Invoke-Update }
+            '3'  { Invoke-Update -Force }
+            '4'  { Invoke-Start  -Background -Force }
+            '5'  { Invoke-Start  -Force; return }
+            '6'  { Invoke-Start  -Tui -Force; return }
+            '7'  { Invoke-Stop }
+            '8'  { Invoke-Stop; Invoke-Start -Background }
+            '9'  { Invoke-Status }
+            '10' { Invoke-Version }
+            '11' { Invoke-Backup }
+            '12' { Invoke-Backup -List }
+            '13' { Invoke-Uninstall }
+            '0'  { return }
+            ''   { continue }
             default { Write-Warn "Unknown option: $choice" }
         }
     }

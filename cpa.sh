@@ -753,35 +753,39 @@ interactive_menu() {
         fi
         printf 'Version: %s   Status: %s\n\n' "$ver_str" "$run_str"
         cat <<'EOF'
-  [1] update           - pull latest release
-  [2] update --force   - reinstall current release
-  [3] start (bg)       - launch in background
-  [4] start (fg)       - launch in foreground
-  [5] start --tui      - terminal UI
-  [6] stop
-  [7] restart (bg)
-  [8] status
-  [9] backup           - snapshot config + auth-dir
-  [l] list backups
-  [v] version          - local vs latest remote
-  [0] exit
+   [1] install          - first-time install (generates config.yaml)
+   [2] update           - pull latest release
+   [3] update --force   - reinstall current release
+   [4] start (bg)       - launch in background
+   [5] start (fg)       - launch in foreground
+   [6] start --tui      - terminal UI
+   [7] stop
+   [8] restart (bg)
+   [9] status
+  [10] version          - local vs latest remote
+  [11] backup           - snapshot config + auth-dir
+  [12] list backups
+  [13] uninstall        - remove release artifacts (keeps user data)
+   [0] exit
 EOF
         read -r -p 'Select: ' choice
         case "$choice" in
-            1) cmd_update ;;
-            2) cmd_update --force ;;
-            3) cmd_start --background --force ;;
-            4) cmd_start --force; return ;;
-            5) cmd_start --tui --force; return ;;
-            6) cmd_stop ;;
-            7) cmd_stop; cmd_start --background ;;
-            8) cmd_status ;;
-            9) cmd_backup ;;
-            l|L) cmd_backup --list ;;
-            v|V) cmd_version ;;
-            0) return ;;
+            1)  cmd_install ;;
+            2)  cmd_update ;;
+            3)  cmd_update --force ;;
+            4)  cmd_start --background --force ;;
+            5)  cmd_start --force; return ;;
+            6)  cmd_start --tui --force; return ;;
+            7)  cmd_stop ;;
+            8)  cmd_stop; cmd_start --background ;;
+            9)  cmd_status ;;
+            10) cmd_version ;;
+            11) cmd_backup ;;
+            12) cmd_backup --list ;;
+            13) cmd_uninstall ;;
+            0)  return ;;
             '') continue ;;
-            *) log_warn "Unknown option: $choice" ;;
+            *)  log_warn "Unknown option: $choice" ;;
         esac
     done
 }
