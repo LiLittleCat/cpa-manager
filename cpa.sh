@@ -93,6 +93,40 @@ http_get() {
     fi
 }
 
+# Resolve a release tag without hitting the GitHub API:
+#   - specific version: just normalise it (no network call)
+#   - latest: follow the /releases/latest redirect, extract tag from final URL
+# Prints the tag (e.g. "v1.2.3") on success; returns 1 on failure.
+get_release_tag_direct() {
+    local version="${1:-}" proxy="${2:-}"
+    if [ -n "$version" ]; then
+        normalize_tag "$version"; return 0
+    fi
+    local args=(-fsSL --retry 2 -A 'CLIProxyAPI-CPA' -o /dev/null -w '%{url_effective}')
+    [ -n "$proxy" ] && args+=(--proxy "$proxy")
+    local final_url tag
+    final_url="$(curl "${args[@]}" "https://github.com/$REPO/releases/latest" 2>/dev/null || true)"
+    tag="$(printf '%s' "$final_url" | grep -Eo 'releases/tag/[^/?#[:space:]]+' | sed 's|releases/tag/||' | head -n1)"
+    [ -n "$tag" ] && { echo "$tag"; return 0; }
+    return 1
+}
+
+# GitHub API GET: adds Authorization + Accept headers; uses GH_TOKEN / GITHUB_TOKEN when set.
+github_api_get() {
+    local url="$1" out="${2:-}" proxy="${3:-}"
+    local args=(-fsSL --retry 2 -A 'CLIProxyAPI-CPA'
+        -H 'Accept: application/vnd.github+json'
+        -H 'X-GitHub-Api-Version: 2022-11-28')
+    local token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
+    [ -n "$proxy" ] && args+=(--proxy "$proxy")
+    if [ -n "$out" ]; then
+        curl "${args[@]}" "$url" -o "$out"
+    else
+        curl "${args[@]}" "$url"
+    fi
+}
+
 # Map `uname -s` / `uname -m` to the release-asset naming convention.
 # Supported matrix (see README):
 #   Darwin  + x86_64|arm64   -> darwin_{amd64,arm64}.tar.gz
@@ -212,26 +246,29 @@ cmd_update() {
     local os arch; os="$(detect_os)"; arch="$(detect_arch)"
     log_info "Platform: ${os}_${arch}"
 
-    local api_url
-    if [ -n "$version" ]; then
-        api_url="https://api.github.com/repos/$REPO/releases/tags/$(normalize_tag "$version")"
+    log_info "Resolving release tag ..."
+    local target_tag target_ver asset_name asset_url sum_url
+    # Try direct (no API): follow /releases/latest redirect to extract the tag.
+    if target_tag="$(get_release_tag_direct "$version" "$proxy")"; then
+        log_info "Tag resolved via redirect (no API)"
     else
-        api_url="https://api.github.com/repos/$REPO/releases/latest"
+        # Fallback: GitHub API
+        log_info "Redirect method failed, trying GitHub API ..."
+        local api_url
+        if [ -n "$version" ]; then
+            api_url="https://api.github.com/repos/$REPO/releases/tags/$(normalize_tag "$version")"
+        else
+            api_url="https://api.github.com/repos/$REPO/releases/latest"
+        fi
+        local meta; meta="$(github_api_get "$api_url" '' "$proxy")" || \
+            die "GitHub API failed (HTTP 403 = rate limit or auth; set GH_TOKEN=<token> to authenticate)"
+        target_tag="$(printf '%s' "$meta" | grep -Eo '"tag_name":[[:space:]]*"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
+        [ -n "$target_tag" ] || die "could not parse tag_name from API response"
     fi
-    log_info "Fetching release metadata ..."
-    local meta; meta="$(http_get "$api_url" '' "$proxy")" || die "GitHub API failed"
-
-    local target_tag target_ver asset_name
-    target_tag="$(printf '%s' "$meta" | grep -Eo '"tag_name":[[:space:]]*"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
-    [ -n "$target_tag" ] || die "could not parse tag_name from API response"
     target_ver="${target_tag#v}"
     asset_name="CLIProxyAPI_${target_ver}_${os}_${arch}.tar.gz"
-
-    local asset_url sum_url
-    asset_url="$(printf '%s' "$meta" | grep -Eo '"browser_download_url":[[:space:]]*"[^"]+'"$asset_name"'"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
-    sum_url="$(printf   '%s' "$meta" | grep -Eo '"browser_download_url":[[:space:]]*"[^"]+checksums\.txt"'   | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
-    [ -n "$asset_url" ] || die "release $target_tag has no asset $asset_name"
-    [ -n "$sum_url"   ] || die "release $target_tag has no checksums.txt"
+    asset_url="https://github.com/$REPO/releases/download/$target_tag/$asset_name"
+    sum_url="https://github.com/$REPO/releases/download/$target_tag/checksums.txt"
 
     log_info "Target release : $target_tag"
     log_info "Asset          : $asset_name"
@@ -243,7 +280,7 @@ cmd_update() {
     fi
 
     local tmp; tmp="$(mktemp -d -t cliproxyapi.XXXXXX)"
-    trap '[ $keep_archive -eq 0 ] && rm -rf "$tmp"' RETURN
+    trap 'trap - RETURN; [ "${keep_archive:-0}" -eq 0 ] && rm -rf "$tmp"' RETURN
     local tar_path="$tmp/$asset_name" sums_path="$tmp/checksums.txt"
 
     log_info "Downloading checksums ..."; http_get "$sum_url"   "$sums_path" "$proxy"
@@ -287,8 +324,8 @@ cmd_update() {
     log_info "Installing files to $INSTALL_DIR"
     (
         cd "$stage_root"
-        # copy everything except config.yaml (never clobber user config)
-        find . -type f ! -name "$CONFIG_NAME" -print0 | while IFS= read -r -d '' f; do
+        # copy everything except config.yaml / docs that belong to the user's repo
+        find . -type f ! -name "$CONFIG_NAME" ! -name 'README.md' ! -name 'README_CN.md' ! -name 'LICENSE' -print0 | while IFS= read -r -d '' f; do
             rel="${f#./}"
             dest="$INSTALL_DIR/$rel"
             mkdir -p "$(dirname "$dest")"
@@ -593,7 +630,7 @@ cmd_version() {
 
     if [ -n "$tag" ]; then log_info "Fetching release $(normalize_tag "$tag") from GitHub ..."
     else                   log_info "Fetching latest release from GitHub ..."; fi
-    local meta; meta="$(http_get "$api_url" '' "$proxy" 2>/dev/null)" || { log_warn "Could not reach GitHub."; return 1; }
+    local meta; meta="$(github_api_get "$api_url" '' "$proxy" 2>/dev/null)" || { log_warn "Could not reach GitHub (set GH_TOKEN=<token> if rate-limited)."; return 1; }
     local remote_tag published
     remote_tag="$(printf '%s' "$meta" | grep -Eo '"tag_name":[[:space:]]*"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"
     published="$(printf '%s' "$meta" | grep -Eo '"published_at":[[:space:]]*"[^"]+"' | head -n1 | sed -E 's/.*"([^"]+)"$/\1/')"

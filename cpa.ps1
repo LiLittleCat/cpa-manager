@@ -94,8 +94,9 @@ function Write-Warn ($m) { Write-Host "[warn] $m" -ForegroundColor Yellow }
 function Write-Err  ($m) { Write-Host "[fail] $m" -ForegroundColor Red }
 
 function Invoke-Web {
-    param([string]$Uri, [string]$OutFile, [string]$ProxyUrl)
+    param([string]$Uri, [string]$OutFile, [string]$ProxyUrl, [hashtable]$ExtraHeaders = @{})
     $headers = @{ 'User-Agent' = 'CLIProxyAPI-CPA' }
+    foreach ($k in $ExtraHeaders.Keys) { $headers[$k] = $ExtraHeaders[$k] }
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
     $params = @{ Uri = $Uri; Headers = $headers; UseBasicParsing = $true }
     if ($ProxyUrl) { $params.Proxy = $ProxyUrl }
@@ -103,6 +104,41 @@ function Invoke-Web {
     $prev = $ProgressPreference
     $ProgressPreference = 'SilentlyContinue'
     try { Invoke-WebRequest @params } finally { $ProgressPreference = $prev }
+}
+
+# Resolve a release tag without hitting the GitHub API:
+#   - specific version: just normalise it (no network call)
+#   - latest: follow the /releases/latest redirect, extract tag from final URL
+# Returns the tag string (e.g. "v1.2.3") or $null on failure.
+function Get-ReleaseTagDirect {
+    param([string]$Version = '', [string]$Proxy = '')
+    if ($Version) { return Normalize-Tag $Version }
+    try {
+        try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+        $req = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+        $req.UserAgent = 'CLIProxyAPI-CPA'
+        $req.AllowAutoRedirect = $true
+        $req.Method = 'HEAD'
+        if ($Proxy) { $req.Proxy = [System.Net.WebProxy]::new($Proxy) }
+        $resp = $req.GetResponse()
+        $finalUrl = $resp.ResponseUri.AbsoluteUri
+        $resp.Close()
+        if ($finalUrl -match 'releases/tag/([^/?#\s]+)') { return $Matches[1] }
+    } catch { }
+    return $null
+}
+
+# GitHub API GET: adds proper Accept/version headers and injects a Bearer token
+# when $env:GH_TOKEN or $env:GITHUB_TOKEN is set (raises rate limit to 5000/hr).
+function Invoke-GitHubApiWeb {
+    param([string]$Uri, [string]$OutFile = '', [string]$ProxyUrl = '')
+    $extra = @{
+        'Accept'               = 'application/vnd.github+json'
+        'X-GitHub-Api-Version' = '2022-11-28'
+    }
+    $token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { $null }
+    if ($token) { $extra['Authorization'] = "Bearer $token" }
+    Invoke-Web -Uri $Uri -OutFile $OutFile -ProxyUrl $ProxyUrl -ExtraHeaders $extra
 }
 
 # This script only handles the `windows_<arch>.zip` asset family
@@ -396,29 +432,32 @@ function Invoke-Update {
     $arch = Get-Arch
     Write-Info "Platform: windows_$arch"
 
-    $apiUrl = if ($Version) {
-        "https://api.github.com/repos/$Repo/releases/tags/$(Normalize-Tag $Version)"
+    Write-Info "Resolving release tag ..."
+    $targetTag = Get-ReleaseTagDirect -Version $Version -Proxy $Proxy
+    if ($targetTag) {
+        Write-Info "Tag resolved via redirect (no API)"
     } else {
-        "https://api.github.com/repos/$Repo/releases/latest"
+        Write-Info "Redirect method failed, trying GitHub API ..."
+        $apiUrl = if ($Version) {
+            "https://api.github.com/repos/$Repo/releases/tags/$(Normalize-Tag $Version)"
+        } else {
+            "https://api.github.com/repos/$Repo/releases/latest"
+        }
+        try {
+            $release = (Invoke-GitHubApiWeb -Uri $apiUrl -ProxyUrl $Proxy).Content | ConvertFrom-Json
+        } catch {
+            throw "Failed to query GitHub API ($apiUrl): $($_.Exception.Message)`n(HTTP 403 = rate limit or auth; set `$env:GH_TOKEN=<token> to authenticate)"
+        }
+        $targetTag = $release.tag_name
     }
 
-    Write-Info "Fetching release metadata ..."
-    try {
-        $release = (Invoke-Web -Uri $apiUrl -ProxyUrl $Proxy).Content | ConvertFrom-Json
-    } catch {
-        throw "Failed to query GitHub API ($apiUrl): $($_.Exception.Message)"
-    }
-
-    $targetTag     = $release.tag_name
     $targetVersion = $targetTag.TrimStart('v')
     $assetName     = "CLIProxyAPI_${targetVersion}_windows_${arch}.zip"
-    $asset         = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
-    $checksum      = $release.assets | Where-Object { $_.name -eq 'checksums.txt' } | Select-Object -First 1
-    if (-not $asset)    { throw "Release $targetTag has no asset named $assetName" }
-    if (-not $checksum) { throw "Release $targetTag has no checksums.txt" }
+    $assetUrl      = "https://github.com/$Repo/releases/download/$targetTag/$assetName"
+    $checksumUrl   = "https://github.com/$Repo/releases/download/$targetTag/checksums.txt"
 
     Write-Info "Target release : $targetTag"
-    Write-Info "Asset          : $assetName ($([math]::Round($asset.size/1MB,2)) MB)"
+    Write-Info "Asset          : $assetName"
 
     $installed = Get-InstalledVersion
     if ($installed) { Write-Info "Installed      : v$installed" } else { Write-Info "Installed      : (not detected)" }
@@ -435,9 +474,9 @@ function Invoke-Update {
 
     try {
         Write-Info "Downloading checksums ..."
-        Invoke-Web -Uri $checksum.browser_download_url -OutFile $sumsPath -ProxyUrl $Proxy | Out-Null
+        Invoke-Web -Uri $checksumUrl -OutFile $sumsPath -ProxyUrl $Proxy | Out-Null
         Write-Info "Downloading $assetName ..."
-        Invoke-Web -Uri $asset.browser_download_url -OutFile $zipPath -ProxyUrl $Proxy | Out-Null
+        Invoke-Web -Uri $assetUrl -OutFile $zipPath -ProxyUrl $Proxy | Out-Null
 
         $expected = (Get-Content $sumsPath |
             Where-Object { $_ -match "\s+\*?${assetName}\s*$" -or $_ -match "\s+${assetName}\s*$" } |
@@ -486,7 +525,7 @@ function Invoke-Update {
             Write-Info "Installing files to $InstallDir"
             Get-ChildItem -Path $stageRoot -Recurse -File | ForEach-Object {
                 $rel  = $_.FullName.Substring($stageRoot.Length).TrimStart('\','/')
-                if ($rel -ieq $ConfigName) { return }
+                if (@($ConfigName, 'README.md', 'README_CN.md', 'LICENSE') -icontains $rel) { return }
                 $dest = Join-Path $InstallDir $rel
                 $destDir = Split-Path $dest -Parent
                 if ($destDir -and -not (Test-Path $destDir)) {
@@ -860,9 +899,9 @@ function Invoke-Version {
 
     Write-Info "Fetching $(if ($Tag) { 'release ' + (Normalize-Tag $Tag) } else { 'latest release' }) from GitHub ..."
     try {
-        $release = (Invoke-Web -Uri $apiUrl -ProxyUrl $Proxy).Content | ConvertFrom-Json
+        $release = (Invoke-GitHubApiWeb -Uri $apiUrl -ProxyUrl $Proxy).Content | ConvertFrom-Json
     } catch {
-        Write-Warn "Could not reach GitHub: $($_.Exception.Message)"
+        Write-Warn "Could not reach GitHub: $($_.Exception.Message) (set `$env:GH_TOKEN=<token> if rate-limited)"
         return
     }
 
